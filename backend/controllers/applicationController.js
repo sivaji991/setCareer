@@ -17,16 +17,40 @@ export const postApplication = catchAsyncErrors(async (req, res, next) => {
   }
 
   const { resume } = req.files;
-  const allowedFormats = ["image/png", "image/jpeg", "image/webp"];
+  
+  // Updated allowed formats to include PDF and DOCX
+  const allowedFormats = [
+    "image/png", 
+    "image/jpeg", 
+    "image/webp",
+    "application/pdf",
+    "application/msword",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document" // .docx
+  ];
+  
   if (!allowedFormats.includes(resume.mimetype)) {
     return next(
-      new ErrorHandler("Invalid file type. Please upload a PNG, JPEG, or WEBP file.", 400)
+      new ErrorHandler("Invalid file type. Please upload a PNG, JPEG, WEBP, PDF, or DOCX file.", 400)
     );
   }
   
   try {
+    // For non-image files (PDF, DOCX), we need to use different upload options
+    const uploadOptions = {};
+    
+    // If it's a document file (PDF or DOCX), set resource type to raw
+    if (resume.mimetype.includes('pdf') || resume.mimetype.includes('word') || resume.mimetype.includes('document')) {
+      uploadOptions.resource_type = 'raw';
+      uploadOptions.folder = 'resumes/documents'; // Optional: separate folder for documents
+    } else {
+      // For images, use the default image resource type
+      uploadOptions.resource_type = 'image';
+      uploadOptions.folder = 'resumes/images'; // Optional: separate folder for images
+    }
+
     const cloudinaryResponse = await cloudinary.uploader.upload(
-      resume.tempFilePath
+      resume.tempFilePath,
+      uploadOptions
     );
 
     if (!cloudinaryResponse || cloudinaryResponse.error) {
@@ -81,6 +105,8 @@ export const postApplication = catchAsyncErrors(async (req, res, next) => {
       resume: {
         public_id: cloudinaryResponse.public_id,
         url: cloudinaryResponse.secure_url,
+        resource_type: cloudinaryResponse.resource_type, // Store resource type for future reference
+        format: cloudinaryResponse.format // Store file format
       },
     });
     
@@ -94,6 +120,12 @@ export const postApplication = catchAsyncErrors(async (req, res, next) => {
     if (error.message && error.message.includes("api_key")) {
       console.error("Cloudinary API key error:", error.message);
       return next(new ErrorHandler("File upload service configuration error", 500));
+    }
+    
+    // Handle invalid file type errors from Cloudinary
+    if (error.message && error.message.includes("format") || error.message.includes("Invalid")) {
+      console.error("Cloudinary file format error:", error.message);
+      return next(new ErrorHandler("Invalid file format. Please upload a valid PNG, JPEG, WEBP, PDF, or DOCX file.", 400));
     }
     
     // Handle any other errors
@@ -148,6 +180,19 @@ export const jobseekerDeleteApplication = catchAsyncErrors(
     if (!application) {
       return next(new ErrorHandler("Application not found!", 404));
     }
+    
+    // Delete file from Cloudinary
+    try {
+      // Use the appropriate resource type for deletion
+      const resourceType = application.resume.resource_type === 'raw' ? 'raw' : 'image';
+      await cloudinary.uploader.destroy(application.resume.public_id, {
+        resource_type: resourceType
+      });
+    } catch (cloudinaryError) {
+      console.error("Error deleting file from Cloudinary:", cloudinaryError);
+      // Continue with application deletion even if Cloudinary deletion fails
+    }
+    
     await application.deleteOne();
     res.status(200).json({
       success: true,
